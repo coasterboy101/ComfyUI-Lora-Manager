@@ -53,9 +53,17 @@ export function createSubgraphHost(id, interiorNodes) {
   const links = new Map();
   const rootGraph = { _nodes: [], setDirtyCanvas() {}, trigger() {} };
   const subgraph = {
+    id: "sub",
+    trigger() {},
+    setDirtyCanvas() {},
     _nodes: interiorNodes,
+    links: new Map(),
+    inputNode: { id: -10 },
+    rootGraph,
     getLink: (linkId) => links.get(linkId),
+    getNodeById: (nodeId) => interiorNodes.find((node) => node.id === nodeId) ?? null,
   };
+  for (const node of interiorNodes) node.graph = subgraph;
 
   class FakeSubgraphNode {
     constructor() {
@@ -128,6 +136,14 @@ export function createSubgraphHost(id, interiorNodes) {
       initialValue,
     };
     host.inputs.push(input);
+
+    // The interior side of the promotion: a widget input fed by the subgraph.
+    subgraph.links.set(linkId, {
+      origin_id: -10,
+      origin_slot: host.inputs.length - 1,
+      target_id: sourceNode.id,
+    });
+    sourceNode.inputs.push({ name: widgetName, widget: { name: widgetName }, link: linkId });
 
     const source = sourceNode.widgets.find((widget) => widget.name === widgetName);
     const built = host.createPromotedHostWidget(input, input.widgetId, source);

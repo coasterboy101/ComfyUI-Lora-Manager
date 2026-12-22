@@ -500,6 +500,57 @@ function getDefinitionRootGraph(graph) {
     return graph?._rootGraph || graph?.rootGraph || app.graph;
 }
 
+// True when a node's input is wired to its subgraph's own input, i.e. promoted.
+function isFedBySubgraphInput(node, input) {
+    const inputNode = node?.graph?.inputNode;
+    if (!inputNode || input?.link == null) {
+        return false;
+    }
+    const link = getLinkFromGraph(node.graph, input.link);
+    return !!link && String(link.origin_id) === String(inputNode.id);
+}
+
+/**
+ * Where the value of a promoted widget lives: on the subgraph node, not on
+ * `node` itself, whose copy is fed by a link and never read.
+ *
+ * Returns null when the widget is not promoted. Otherwise one entry per
+ * subgraph instance, following nested promotions outwards. `driven` marks a
+ * host input that is wired to another node, so its widget value is not read.
+ */
+export function findPromotedTargets(node, widgetName) {
+    const input = node?.inputs?.find(
+        (candidate) =>
+            candidate?.widget?.name === widgetName || candidate?.name === widgetName
+    );
+    if (!isFedBySubgraphInput(node, input)) {
+        return null;
+    }
+
+    const source = node.widgets?.find((widget) => widget?.name === widgetName);
+    const targets = new Map();
+    const climb = (graph, depth) => {
+        if (depth > MAX_PROMOTION_DEPTH) return;
+        for (const host of getSubgraphHostInstances(graph)) {
+            for (const hostInput of host.inputs ?? []) {
+                if (resolvePromotedSource(host, hostInput) !== source) continue;
+                if (isFedBySubgraphInput(host, hostInput)) {
+                    climb(host.graph, depth + 1);
+                    continue;
+                }
+                const widget =
+                    hostInput._widget ??
+                    host.widgets?.find((candidate) => candidate?.name === hostInput.name);
+                if (widget) {
+                    targets.set(widget, { node: host, widget, driven: hostInput.link != null });
+                }
+            }
+        }
+    };
+    if (source) climb(node.graph, 0);
+    return [...targets.values()];
+}
+
 // Every SubgraphNode instance of a definition, wherever it sits.
 function getSubgraphHostInstances(definition) {
     if (!definition) {

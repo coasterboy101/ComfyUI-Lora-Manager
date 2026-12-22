@@ -54,6 +54,8 @@ let graphNodes = [];
 
 vi.mock(APP_MODULE, () => ({ app: appMock }));
 vi.mock(UTILS_MODULE, () => ({
+  findPromotedTargets: () => null,
+  resolvePromotedSource: () => undefined,
   LORA_PATTERN: /<lora:([^:>]+):([^:>]+)(?::([^:>]+))?>/,
   getAllGraphNodes: () => graphNodes.map((node) => ({ graph: appMock.graph, node })),
   getWidgetByName: (node, name) => name === 'loras' ? node.lorasWidget : null,

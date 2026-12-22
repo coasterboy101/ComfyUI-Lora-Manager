@@ -2,7 +2,12 @@ import { app } from "../../scripts/app.js";
 import { createFloatingPanel } from "./floating_panel.js";
 import { t, onLocaleChange } from "./i18n.js";
 import { ensureLmStyles } from "./lm_styles_loader.js";
-import { getAllGraphNodes, getWidgetByName } from "./utils.js";
+import {
+  findPromotedTargets,
+  getAllGraphNodes,
+  getWidgetByName,
+  resolvePromotedSource,
+} from "./utils.js";
 import { applyLoraSelection, applyLoraSet, findLoraIndex } from "./lora_selection.js";
 import { normalizeLoraNameKey } from "./loras_widget_utils.js";
 import { hasRealPreview, isVideoPreviewUrl } from "./mediaTypes.js";
@@ -65,9 +70,37 @@ function loraWidgets(node) {
   return widget ? [widget] : [];
 }
 
+const inputForWidget = (node, widget) =>
+  node.inputs?.find((input) => input._widget === widget);
+
+// A list whose value is fed by a link is never read: an interior loader whose
+// list is promoted, or a promoted list wired to something else.
+function activeLoraWidgets(node) {
+  const lists = loraWidgets(node);
+  if (node?.isSubgraphNode?.()) {
+    return lists.filter((widget) => inputForWidget(node, widget)?.link == null);
+  }
+  return lists.length && findPromotedTargets(node, "loras") ? [] : lists;
+}
+
+/** Swap an inactive list for the promoted one that runs in its place. */
+function redirectToActive(node, widget = null) {
+  if (!node) return { node, widget };
+  let source = node;
+  if (node.isSubgraphNode?.()) {
+    const input = widget && inputForWidget(node, widget);
+    if (input?.link == null) return { node, widget };
+    source = resolvePromotedSource(node, input)?.node;
+  }
+  // With several instances of one subgraph there is no telling which was
+  // meant; the first one is taken and named in the panel header.
+  const target = findPromotedTargets(source, "loras")?.find((candidate) => !candidate.driven);
+  return target ? { node: target.node, widget: target.widget } : { node, widget };
+}
+
 /** The node's list matching `preferred` (by identity, then name after a rebuild). */
 function resolveLoraWidget(node, preferred) {
-  const lists = loraWidgets(node);
+  const lists = activeLoraWidgets(node);
   if (!preferred) return lists[0] || null;
   return lists.find((widget) => widget === preferred)
     || lists.find((widget) => widget.name === preferred.name)
@@ -77,7 +110,7 @@ function resolveLoraWidget(node, preferred) {
 function compatibleNodes() {
   return getAllGraphNodes(app.graph)
     .map(({ node }) => node)
-    .filter((node) => loraWidgets(node).length > 0);
+    .filter((node) => activeLoraWidgets(node).length > 0);
 }
 
 function nodeLabel(node) {
@@ -85,7 +118,7 @@ function nodeLabel(node) {
 }
 
 function targetLabel(node, widget) {
-  if (loraWidgets(node).length < 2) return nodeLabel(node);
+  if (activeLoraWidgets(node).length < 2) return nodeLabel(node);
   const input = node.inputs?.find((candidate) => candidate._widget === widget);
   return `${nodeLabel(node)} · ${input?.label || widget?.name}`;
 }
@@ -445,17 +478,26 @@ export class LoraQuickPanel {
     }
   }
 
+  /** The target may have been promoted since it was picked. */
+  redirectTarget() {
+    const { node, widget } = redirectToActive(this.targetNode, this.targetWidget);
+    this.targetNode = node;
+    this.targetWidget = widget;
+  }
+
   renderTargets() {
     const candidates = compatibleNodes();
+    this.redirectTarget();
     if (!this.targetNode || !candidates.includes(this.targetNode)) {
       const selected = Object.values(app.canvas?.selected_nodes || {})
-        .find((node) => candidates.includes(node));
-      this.targetNode = selected || candidates[0] || null;
-      this.targetWidget = null;
+        .map((node) => redirectToActive(node))
+        .find(({ node }) => candidates.includes(node));
+      this.targetNode = selected?.node || candidates[0] || null;
+      this.targetWidget = selected?.widget || null;
     }
     this.targetWidget = resolveLoraWidget(this.targetNode, this.targetWidget)
       || resolveLoraWidget(this.targetNode);
-    this.targets = candidates.flatMap((node) => loraWidgets(node).map((widget) => ({ node, widget })));
+    this.targets = candidates.flatMap((node) => activeLoraWidgets(node).map((widget) => ({ node, widget })));
     this.targetSelect.replaceChildren();
     this.targets.forEach(({ node, widget }, index) => {
       const option = el("option", "", targetLabel(node, widget));
@@ -632,6 +674,7 @@ export class LoraQuickPanel {
       return;
     }
     try {
+      this.redirectTarget();
       if (app.graph && !compatibleNodes().includes(this.targetNode)) {
         throw new Error(t("quickPanel.targetNodeGone", "The target node is no longer on this workflow. Reopen Quick Pick from the node."));
       }
@@ -1195,6 +1238,7 @@ export class LoraQuickPanel {
     const item = this.selectedItem();
     if (!item) return;
     try {
+      this.redirectTarget();
       if (this.targetNode && app.graph && !compatibleNodes().includes(this.targetNode)) {
         throw new Error(t("quickPanel.targetNodeGone", "The target node is no longer on this workflow. Reopen Quick Pick from the node."));
       }

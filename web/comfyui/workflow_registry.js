@@ -1,7 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { lmUrl } from "./base_path.js";
-import { getAllGraphNodes, getNodeReference, getNodeFromGraph, getChildGraphs, chainCallback, getLinkFromGraph, hasTrackedNodeMode, interceptModeChange } from "./utils.js";
+import { getAllGraphNodes, getNodeReference, getNodeFromGraph, getChildGraphs, chainCallback, getLinkFromGraph, hasTrackedNodeMode, interceptModeChange, findPromotedTargets } from "./utils.js";
 import { ensureLmStyles } from "./lm_styles_loader.js";
 import { resolveImageInput } from "./image_targets.js";
 import {
@@ -219,7 +219,34 @@ function isWidgetInputConnected(node, widgetName) {
     }
 
     const slotIndex = findInputSlotForWidget(node, widgetName);
-    return slotIndex >= 0 && node.inputs[slotIndex]?.link != null;
+    if (slotIndex < 0 || node.inputs[slotIndex]?.link == null) {
+        return false;
+    }
+
+    // A promoted widget is linked too, but stays editable on the subgraph node.
+    return !findPromotedTargets(node, widgetName)?.some((target) => !target.driven);
+}
+
+/**
+ * True when every send target widget of an interior node is promoted to a
+ * subgraph node under its own name. The subgraph node is then listed for it,
+ * and the interior node's widgets are inactive. A copy renamed on the subgraph
+ * node ("ckpt_name_1") cannot be addressed there, so its node stays listed.
+ *
+ * @param {Object} node - LiteGraph node instance
+ * @param {string[]} widgetNames - the node's widget names
+ * @returns {boolean}
+ */
+function isCoveredBySubgraphNode(node, widgetNames) {
+    return widgetNames
+        .filter((name) => TARGET_WIDGET_NAMES.has(name))
+        .every((name) => {
+            const targets = findPromotedTargets(node, name);
+            return (
+                targets?.length > 0 &&
+                targets.every((target) => !target.driven && target.widget.name === name)
+            );
+        });
 }
 
 /**
@@ -514,6 +541,17 @@ app.registerExtension({
                     continue;
                 }
 
+                if (
+                    hasTargetWidget &&
+                    !supportsLora &&
+                    !hasTextWidget &&
+                    !hasImageWidget &&
+                    !markerRole &&
+                    isCoveredBySubgraphNode(node, widgetNames)
+                ) {
+                    continue;
+                }
+
                 const reference = getNodeReference(node);
                 if (!reference) {
                     continue;
@@ -707,8 +745,7 @@ app.registerExtension({
             // reads the linked value, so updating the widget is a no-op.
             // Guard against stale registry entries (e.g. a link was just
             // connected before the registry refresh debounce elapsed).
-            const slotIndex = findInputSlotForWidget(node, targetWidget.name);
-            if (slotIndex >= 0 && node.inputs[slotIndex]?.link != null) {
+            if (isWidgetInputConnected(node, targetWidget.name)) {
                 console.warn(
                     "LoRA Manager: widget '%s' on node %d is connected to an input; widget value cannot be changed",
                     targetWidget.name,
@@ -822,6 +859,34 @@ app.registerExtension({
         }
 
         // ---- Update widget value ----
+        const update = { action, mode, value };
+        const promoted = findPromotedTargets(node, targetWidget.name);
+        if (!promoted?.length) {
+            this._writeWidget(node, targetWidget, update);
+            return;
+        }
+
+        // Promoted to a subgraph node: that copy is the one that runs.
+        const shown = promoted.filter((target) => !target.driven);
+        if (!shown.length) {
+            console.warn(
+                "LoRA Manager: widget '%s' on node %d is connected to an input; widget value cannot be changed",
+                targetWidget.name,
+                node.id
+            );
+            return;
+        }
+
+        let written;
+        for (const target of shown) {
+            written = this._writeWidget(target.node, target.widget, update);
+        }
+        // Keep the interior copy in step, so the saved node matches what runs.
+        this._writeWidget(node, targetWidget, { action, mode: "replace", value: written });
+    },
+
+    /** Write an update to one widget and return the value it now holds. */
+    _writeWidget(node, targetWidget, { action, mode, value }) {
         const widgetIndex = node.widgets.indexOf(targetWidget);
         const oldValue = targetWidget.value;
         let newValue = value;
@@ -879,6 +944,7 @@ app.registerExtension({
 
         // ---- Visual cue: briefly highlight the updated widget ----
         this.flashWidget(node, targetWidget);
+        return newValue;
     },
 
     /**

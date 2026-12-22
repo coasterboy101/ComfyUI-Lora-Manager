@@ -17,6 +17,7 @@ import {
   getWidgetByName,
   getWidgetSerializedValue,
   installTriggerWordConnectionSync,
+  findPromotedTargets,
 } from "./utils.js";
 import { applyLoraValuesToText, debounce } from "./lora_syntax_utils.js";
 import { enableListedLorasFromCode } from "./lora_selection.js";
@@ -170,6 +171,17 @@ app.registerExtension({
 
   // Helper method to update a single node's lora code
   updateNodeLoraCode(node, loraCode, mode) {
+    // A widget promoted to a subgraph node is read from there, so the update
+    // has to land on that copy. One entry per subgraph instance.
+    const shown = (name) =>
+      (findPromotedTargets(node, name) ?? []).filter((target) => !target.driven);
+    const textTargets = shown("text");
+    const listTargets = shown("loras");
+    if (textTargets.length || listTargets.length) {
+      this.updatePromotedLoraCode(node, textTargets, listTargets, loraCode, mode);
+      return;
+    }
+
     // Update the input widget with new lora code
     const inputWidget = node.inputWidget;
     if (!inputWidget) return;
@@ -207,6 +219,53 @@ app.registerExtension({
     // does, so Shift+click "Send to ComfyUI" cannot leave the target disabled.
     if (mode === "replace") {
       this.enableListedLoras(node, loraCode);
+    }
+  },
+
+  /**
+   * Apply a lora code to a node whose text and/or LoRA list are promoted,
+   * then copy the result onto the interior widgets so that the saved node
+   * matches what runs.
+   */
+  updatePromotedLoraCode(node, textTargets, listTargets, loraCode, mode) {
+    const count = Math.max(textTargets.length, listTargets.length);
+    let textWidget;
+    let listWidget;
+
+    for (let index = 0; index < count; index += 1) {
+      textWidget = (textTargets[index] ?? textTargets[0])?.widget ?? node.inputWidget;
+      listWidget = (listTargets[index] ?? listTargets[0])?.widget ?? node.lorasWidget;
+      if (!textWidget || !listWidget) return;
+
+      const view = { lorasWidget: listWidget };
+      if (mode !== "replace" && this.enableListedLoras(view, loraCode)) {
+        continue;
+      }
+
+      // The list is authoritative: a text widget that is not promoted can be
+      // out of step with it, and merging stale text would drop rows.
+      const list = Array.isArray(listWidget.value) ? listWidget.value : [];
+      const current = applyLoraValuesToText(textWidget.value || "", list).trim();
+      const next =
+        mode === "replace" || !current ? loraCode : `${current} ${loraCode}`;
+      textWidget.value = next;
+      textWidget.callback?.(next);
+
+      // A promoted text merges into the list by itself; an interior one only
+      // reaches the interior list.
+      listWidget.value = mergeLoras(next, listWidget.value || []);
+      listWidget.callback?.(listWidget.value);
+
+      if (mode === "replace") {
+        this.enableListedLoras(view, loraCode);
+      }
+    }
+
+    if (node.lorasWidget && listWidget !== node.lorasWidget) {
+      node.lorasWidget.value = listWidget.value.map((lora) => ({ ...lora }));
+    }
+    if (node.inputWidget && textWidget !== node.inputWidget) {
+      node.inputWidget.value = textWidget.value;
     }
   },
 

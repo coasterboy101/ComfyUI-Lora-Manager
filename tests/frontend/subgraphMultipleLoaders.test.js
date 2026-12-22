@@ -47,7 +47,7 @@ vi.mock("../../web/comfyui/preview_tooltip.js", () => ({
 }));
 
 import "../../web/comfyui/loras_widget.js";
-import { closeQuickPanel } from "../../web/comfyui/lora_quick_panel.js";
+import { closeQuickPanel, openLoraQuickPanel } from "../../web/comfyui/lora_quick_panel.js";
 import { installPromotedHosts } from "../../web/comfyui/subgraph_host_promotion.js";
 
 const createLorasWidget = (node) =>
@@ -165,5 +165,84 @@ describe("several LoRA loaders promoted onto one subgraph node", () => {
 
     expect(names(secondList)).toEqual(["second", "picked"]);
     expect(names(firstList)).toEqual(["first"]);
+  });
+
+  const targetLabels = () =>
+    [...document.querySelector(".lm-quick__target").options].map((option) => option.textContent);
+
+  const pressEnter = async () => {
+    document
+      .querySelector(".lm-quick__search")
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await flush(500);
+  };
+
+  it("keeps a loader that is not promoted as a target", async () => {
+    const { loaders, firstList } = buildTwoLoaders();
+    const plain = createInteriorNode(3);
+    createLorasWidget(plain);
+    plain.lorasWidget = plain.widgets[0];
+    plain.graph = loaders[0].graph;
+    loaders[0].graph._nodes.push(plain);
+
+    firstList.element.querySelector(".lm-lora-add-button").click();
+    await flush(500);
+
+    expect(targetLabels()).toEqual([
+      "Subgraph (#10) · loras",
+      "Subgraph (#10) · loras_1",
+      "Loader 3 (#3)",
+    ]);
+  });
+
+  it("redirects a click on an inactive interior list to its promoted list", async () => {
+    const { loaders, firstList, secondList } = buildTwoLoaders();
+    document.body.appendChild(loaders[1].lorasWidget.element);
+
+    await pickFrom(loaders[1].lorasWidget);
+
+    expect(names(secondList)).toEqual(["second", "picked"]);
+    expect(names(firstList)).toEqual(["first"]);
+    expect(names(loaders[1].lorasWidget)).not.toContain("picked");
+  });
+
+  it("defaults to the promoted list of a selected interior loader", async () => {
+    const { loaders, firstList, secondList } = buildTwoLoaders();
+    appMock.canvas.selected_nodes = { 2: loaders[1] };
+
+    openLoraQuickPanel();
+    await flush(500);
+    await pressEnter();
+    appMock.canvas.selected_nodes = {};
+
+    expect(names(secondList)).toEqual(["second", "picked"]);
+    expect(names(firstList)).toEqual(["first"]);
+  });
+
+  it("follows the last target when it becomes promoted while the picker is open", async () => {
+    const { host, loaders } = buildTwoLoaders();
+    const late = createInteriorNode(3);
+    createLorasWidget(late);
+    late.lorasWidget = late.widgets[0];
+    late.graph = loaders[0].graph;
+    loaders[0].graph._nodes.push(late);
+
+    openLoraQuickPanel({ node: late });
+    await flush(500);
+    const promoted = host.promote(late, "loras", []);
+    await pressEnter();
+
+    expect(names(promoted)).toEqual(["picked"]);
+    expect(names(late.lorasWidget)).toEqual([]);
+  });
+
+  it("leaves out a promoted list that is wired to another node outside", async () => {
+    const { host, firstList } = buildTwoLoaders();
+    host.inputs.find((input) => input.name === "loras_1").link = 99;
+
+    firstList.element.querySelector(".lm-lora-add-button").click();
+    await flush(500);
+
+    expect(targetLabels()).toEqual(["Subgraph (#10)"]);
   });
 });
