@@ -145,6 +145,10 @@ const isNoLora = computed(() => {
 
 // Get pool config from connected node
 const getPoolConfig = (): LoraPoolConfig | null => {
+  // This editor's own lookup wins over the node's, which is shared by every
+  // editor on a subgraph node.
+  const own = (props.widget as any).getPoolConfig
+  if (own) return own()
   // Check if getPoolConfig method exists on node (added by main.ts)
   const poolConfig =
     (props.node as any).getPoolConfig?.() ??

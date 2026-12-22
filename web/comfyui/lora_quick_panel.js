@@ -53,14 +53,41 @@ function loraWidget(node) {
   return node?.lorasWidget || getWidgetByName(node, "loras");
 }
 
+// A subgraph node can show one LoRA list per promoted loader ("loras",
+// "loras_1"), so the picker targets a list, not just a node.
+function loraWidgets(node) {
+  if (!node) return [];
+  if (node?.isSubgraphNode?.()) {
+    const lists = (node.widgets || []).filter((widget) => widget?.__lmLorasList);
+    if (lists.length) return lists;
+  }
+  const widget = loraWidget(node);
+  return widget ? [widget] : [];
+}
+
+/** The node's list matching `preferred` (by identity, then name after a rebuild). */
+function resolveLoraWidget(node, preferred) {
+  const lists = loraWidgets(node);
+  if (!preferred) return lists[0] || null;
+  return lists.find((widget) => widget === preferred)
+    || lists.find((widget) => widget.name === preferred.name)
+    || null;
+}
+
 function compatibleNodes() {
   return getAllGraphNodes(app.graph)
     .map(({ node }) => node)
-    .filter((node) => !!loraWidget(node));
+    .filter((node) => loraWidgets(node).length > 0);
 }
 
 function nodeLabel(node) {
   return `${node?.title || node?.comfyClass || t("quickPanel.loraNode", "LoRA node")} (#${node?.id ?? "?"})`;
+}
+
+function targetLabel(node, widget) {
+  if (loraWidgets(node).length < 2) return nodeLabel(node);
+  const input = node.inputs?.find((candidate) => candidate._widget === widget);
+  return `${nodeLabel(node)} · ${input?.label || widget?.name}`;
 }
 
 function recentNames() {
@@ -78,8 +105,8 @@ function rememberName(name) {
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* cosmetic only */ }
 }
 
-export function applyQuickLoraSelection(node, selection, replaceName = "") {
-  const widget = loraWidget(node);
+export function applyQuickLoraSelection(node, selection, replaceName = "", targetWidget = null) {
+  const widget = resolveLoraWidget(node, targetWidget);
   if (!widget) throw new Error(t("quickPanel.targetNodeNoLoras", "The target node no longer accepts LoRAs"));
   const current = Array.isArray(widget.value) ? widget.value : [];
   let next;
@@ -118,8 +145,8 @@ export function applyQuickLoraSelection(node, selection, replaceName = "") {
  * `mode` is `append` (keep the node's list, enable/append each recipe entry) or
  * `replace` (rewrite the list to the recipe's available entries).
  */
-export function applyQuickLoraSet(node, entries, mode = "append") {
-  const widget = loraWidget(node);
+export function applyQuickLoraSet(node, entries, mode = "append", targetWidget = null) {
+  const widget = resolveLoraWidget(node, targetWidget);
   if (!widget) throw new Error(t("quickPanel.targetNodeNoLoras", "The target node no longer accepts LoRAs"));
   const current = Array.isArray(widget.value) ? widget.value : [];
   const result = applyLoraSet(current, entries, { mode });
@@ -135,8 +162,9 @@ export function applyQuickLoraSet(node, entries, mode = "append") {
 }
 
 export class LoraQuickPanel {
-  constructor({ node = null, replaceName = "", initialView = "" } = {}) {
+  constructor({ node = null, widget = null, replaceName = "", initialView = "" } = {}) {
     this.targetNode = node;
+    this.targetWidget = widget;
     this.replaceName = replaceName;
     this.items = [];
     this.selectedIndex = -1;
@@ -269,8 +297,9 @@ export class LoraQuickPanel {
   }
 
   onTargetChanged() {
-    const candidates = compatibleNodes();
-    this.targetNode = candidates[Number(this.targetSelect.value)] || null;
+    const target = this.targets?.[Number(this.targetSelect.value)];
+    this.targetNode = target?.node || null;
+    this.targetWidget = target?.widget || null;
     this.replaceName = "";
     this.updateContext();
     if (this.assetView === "recipe") {
@@ -284,17 +313,18 @@ export class LoraQuickPanel {
   updateContext() {
     const label = this.targetNode
       ? this.assetView === "recipe"
-        ? t("quickPanel.applyRecipeTo", "Apply recipe to {name}", { name: nodeLabel(this.targetNode) })
+        ? t("quickPanel.applyRecipeTo", "Apply recipe to {name}", { name: targetLabel(this.targetNode, resolveLoraWidget(this.targetNode, this.targetWidget)) })
         : this.replaceName
-          ? t("quickPanel.replaceIn", "Replace in {name}", { name: nodeLabel(this.targetNode) })
-          : t("quickPanel.addTo", "Add to {name}", { name: nodeLabel(this.targetNode) })
+          ? t("quickPanel.replaceIn", "Replace in {name}", { name: targetLabel(this.targetNode, resolveLoraWidget(this.targetNode, this.targetWidget)) })
+          : t("quickPanel.addTo", "Add to {name}", { name: targetLabel(this.targetNode, resolveLoraWidget(this.targetNode, this.targetWidget)) })
       : t("quickPanel.noCompatibleNode", "No compatible LoRA Manager node on this workflow");
     this.panel?.setContext(label);
   }
 
-  setTargetNode(node) {
+  setTargetNode(node, widget = null) {
     if (!node) return;
     this.targetNode = node;
+    this.targetWidget = widget;
     this.replaceName = "";
     this.renderTargets();
     this.onTargetChanged();
@@ -421,16 +451,23 @@ export class LoraQuickPanel {
       const selected = Object.values(app.canvas?.selected_nodes || {})
         .find((node) => candidates.includes(node));
       this.targetNode = selected || candidates[0] || null;
+      this.targetWidget = null;
     }
+    this.targetWidget = resolveLoraWidget(this.targetNode, this.targetWidget)
+      || resolveLoraWidget(this.targetNode);
+    this.targets = candidates.flatMap((node) => loraWidgets(node).map((widget) => ({ node, widget })));
     this.targetSelect.replaceChildren();
-    candidates.forEach((node, index) => {
-      const option = el("option", "", nodeLabel(node));
+    this.targets.forEach(({ node, widget }, index) => {
+      const option = el("option", "", targetLabel(node, widget));
       option.value = String(index);
       this.targetSelect.appendChild(option);
     });
-    this.targetSelect.hidden = candidates.length < 2;
-    this.targetSelect.disabled = !candidates.length;
-    if (this.targetNode) this.targetSelect.value = String(candidates.indexOf(this.targetNode));
+    this.targetSelect.hidden = this.targets.length < 2;
+    this.targetSelect.disabled = !this.targets.length;
+    const index = this.targets.findIndex(
+      (target) => target.node === this.targetNode && target.widget === this.targetWidget,
+    );
+    if (index >= 0) this.targetSelect.value = String(index);
     this.updateContext();
   }
 
@@ -598,7 +635,7 @@ export class LoraQuickPanel {
       if (app.graph && !compatibleNodes().includes(this.targetNode)) {
         throw new Error(t("quickPanel.targetNodeGone", "The target node is no longer on this workflow. Reopen Quick Pick from the node."));
       }
-      const result = applyQuickLoraSet(this.targetNode, recipe.loras, mode);
+      const result = applyQuickLoraSet(this.targetNode, recipe.loras, mode, this.targetWidget);
       const skipped = result.skipped
         ? t("quickPanel.skipped", " · {count} skipped", { count: result.skipped })
         : "";
@@ -799,7 +836,7 @@ export class LoraQuickPanel {
   /** Snapshot of the target node's LoRA list, keyed by normalized name. */
   addedLoraStates() {
     if (!this.targetNode) return new Map();
-    return buildAddedLoraStateMap(loraWidget(this.targetNode)?.value);
+    return buildAddedLoraStateMap(resolveLoraWidget(this.targetNode, this.targetWidget)?.value);
   }
 
   appendLoraRows(items, offset = 0) {
@@ -1165,7 +1202,7 @@ export class LoraQuickPanel {
       const result = applyQuickLoraSelection(this.targetNode, {
         name,
         strength: recommendedStrength(this.details),
-      }, this.replaceName);
+      }, this.replaceName, this.targetWidget);
       rememberName(name);
       if (this.recentOnly) {
         // The applied LoRA moved to the top of the history: rebuild so
@@ -1242,7 +1279,7 @@ export class LoraQuickPanel {
 function openQuickPanel(options = {}, view) {
   if (activeQuickPanel?.panel?.isOpen()) {
     activeQuickPanel.setAssetView(view);
-    if (options?.node) activeQuickPanel.setTargetNode(options.node);
+    if (options?.node) activeQuickPanel.setTargetNode(options.node, options.widget);
     if (options?.replaceName && view === "lora") {
       activeQuickPanel.replaceName = options.replaceName;
       activeQuickPanel.updateContext();
@@ -1305,7 +1342,7 @@ app.registerExtension({
   }],
   keybindings: [{ combo: DEFAULT_KEYBINDINGS[COMMAND_ID], commandId: COMMAND_ID }],
   getNodeMenuItems(node) {
-    if (!loraWidget(node)) return [];
+    if (!loraWidgets(node).length) return [];
     return [null, {
       content: t("quickPanel.quickLoraPicker", "Quick LoRA Picker"),
       callback: () => openLoraQuickPanel({ node }),

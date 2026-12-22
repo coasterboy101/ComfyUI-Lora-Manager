@@ -67,9 +67,23 @@ const execNode = computed(() => (props.sourceNode ?? props.node) as any)
 
 // The loras widget shown for this editor: the promoted one on a host, else
 // the interior node's.
-const findLorasWidget = () =>
-  props.node.widgets?.find((w: any) => w.name === 'loras') ??
-  props.sourceNode?.widgets?.find((w: any) => w.name === 'loras')
+// main.ts supplies the lookup: a subgraph node can hold several lists.
+const findLorasWidget = () => {
+  const find = (props.widget as any).findLorasWidget
+  if (find) return find()
+  return (
+    props.node.widgets?.find((w: any) => w.name === 'loras') ??
+    props.sourceNode?.widgets?.find((w: any) => w.name === 'loras')
+  )
+}
+
+// This editor's own pool lookup wins over the node's, which is shared by every
+// editor on a subgraph node.
+const readPoolConfig = () => {
+  const own = (props.widget as any).getPoolConfig
+  if (own) return own()
+  return (props.node as any).getPoolConfig?.() ?? (props.sourceNode as any)?.getPoolConfig?.() ?? null
+}
 
 // Symbol to track if the widget has been executed at least once
 const HAS_EXECUTED = Symbol('HAS_EXECUTED')
@@ -120,7 +134,7 @@ const resetSeedChain = () => {
 const handleGenerateFixed = async () => {
   try {
     // Get pool config from connected pool_config input
-    const poolConfig = (props.node as any).getPoolConfig?.() ?? (props.sourceNode as any)?.getPoolConfig?.() ?? null
+    const poolConfig = readPoolConfig()
 
     // Get locked loras from the loras widget
     const lorasWidget = findLorasWidget()
@@ -148,7 +162,7 @@ const handleGenerateFixed = async () => {
 const handleAlwaysRandomize = async () => {
   try {
     // Get pool config from connected pool_config input
-    const poolConfig = (props.node as any).getPoolConfig?.() ?? (props.sourceNode as any)?.getPoolConfig?.() ?? null
+    const poolConfig = readPoolConfig()
 
     // Get locked loras from the loras widget
     const lorasWidget = findLorasWidget()

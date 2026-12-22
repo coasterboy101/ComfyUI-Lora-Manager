@@ -35,6 +35,7 @@
  */
 
 import { app } from "../../scripts/app.js";
+import { resolvePromotedSource } from "./utils.js";
 
 /**
  * One registry per page. The module is loaded both by the extension loader and
@@ -67,7 +68,7 @@ const shared = sharedState();
 /** Name of the placeholder an input holds while ours is built. */
 const PENDING_NAME = "\u200blm-promoted-pending";
 
-/** Maximum subgraph nesting walked while resolving a promotion source. */
+/** Maximum subgraph nesting walked while sweeping graphs. */
 const MAX_DEPTH = 16;
 
 /**
@@ -251,39 +252,6 @@ export function persistValueToSource(source, next) {
   }
 }
 
-/**
- * The widget inside the subgraph that an outer input forwards to, following
- * nested subgraph nodes down to the real one.
- */
-function promotedSource(node, input, depth = 0) {
-  if (depth > MAX_DEPTH) return undefined;
-
-  for (const linkId of input._subgraphSlot?.linkIds ?? []) {
-    const link = node.subgraph?.getLink?.(linkId);
-    const resolved = link?.resolve?.(node.subgraph);
-    const inner = resolved?.inputNode;
-    const target = resolved?.input;
-    if (!inner || !target) continue;
-
-    const widget = inner.getWidgetFromSlot?.(target);
-    if (widget && !inner.isSubgraphNode?.()) return widget;
-
-    if (inner.isSubgraphNode?.()) {
-      const innerInput = inner.inputs?.find(
-        (candidate) => candidate.name === target.name
-      );
-      const deeper = innerInput
-        ? promotedSource(inner, innerInput, depth + 1)
-        : undefined;
-      if (deeper) return deeper;
-    }
-
-    if (widget) return widget;
-  }
-
-  return undefined;
-}
-
 /** Whether an input of this node shows the frontend's empty stand-in where one
  *  of our widgets belongs. */
 export function needsOurHost(node) {
@@ -295,7 +263,7 @@ export function needsOurHost(node) {
     // not exist when the node was configured (our tag editor mounts a frame
     // later), so the frontend skipped it. Once the widget exists, the input
     // needs the same re-resolution as a missing host widget.
-    return factoryFor(promotedSource(node, input)) !== undefined;
+    return factoryFor(resolvePromotedSource(node, input)) !== undefined;
   });
 }
 

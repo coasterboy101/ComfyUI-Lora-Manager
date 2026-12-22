@@ -139,6 +139,67 @@ export function getNodeKey(node) {
     return `${getNodeGraphId(node)}:${node.id}`;
 }
 
+/** Maximum subgraph nesting walked while resolving a promotion source. */
+const MAX_PROMOTION_DEPTH = 16;
+
+/**
+ * The widget inside the subgraph that an outer input of a subgraph node
+ * forwards to, following nested subgraph nodes down to the real one.
+ */
+export function resolvePromotedSource(node, input, depth = 0) {
+    if (depth > MAX_PROMOTION_DEPTH) return undefined;
+
+    for (const linkId of input?._subgraphSlot?.linkIds ?? []) {
+        const link = node.subgraph?.getLink?.(linkId);
+        const resolved = link?.resolve?.(node.subgraph);
+        const inner = resolved?.inputNode;
+        const target = resolved?.input;
+        if (!inner || !target) continue;
+
+        const widget = inner.getWidgetFromSlot?.(target);
+        if (widget && !inner.isSubgraphNode?.()) return widget;
+
+        if (inner.isSubgraphNode?.()) {
+            const innerInput = inner.inputs?.find(
+                (candidate) => candidate.name === target.name
+            );
+            const deeper = innerInput
+                ? resolvePromotedSource(inner, innerInput, depth + 1)
+                : undefined;
+            if (deeper) return deeper;
+        }
+
+        if (widget) return widget;
+    }
+
+    return undefined;
+}
+
+/**
+ * The widget `node` shows for `sourceNode`'s widget named `widgetName`.
+ *
+ * A subgraph node can hold the same widget for several interior nodes, under
+ * unique names ("loras", "loras_1"), so a lookup by name alone always lands on
+ * the first instance. Match on the node each promoted input forwards to
+ * instead. Returns undefined when `sourceNode`'s widget is not promoted here.
+ * Without a distinct `sourceNode` (or any promoted input) this is a plain
+ * lookup by name.
+ */
+export function findShownWidget(node, sourceNode, widgetName) {
+    const byName = node?.widgets?.find((widget) => widget?.name === widgetName);
+    const promoted = (node?.inputs ?? []).filter((input) => input?._subgraphSlot);
+    if (!sourceNode || sourceNode === node || !promoted.length) return byName;
+
+    for (const input of promoted) {
+        const source = resolvePromotedSource(node, input);
+        if (source?.name !== widgetName) continue;
+        if (!sourceNode.widgets?.includes(source)) continue;
+        return input._widget ?? node.widgets?.find((widget) => widget?.name === input.name);
+    }
+
+    return undefined;
+}
+
 export function getWidgetByName(node, widgetName) {
     if (!node || !Array.isArray(node.widgets)) {
         return null;

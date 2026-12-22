@@ -271,7 +271,7 @@ describe('addLorasWidget header and strength controls', () => {
 
     addButton.click();
     expect(openLoraQuickPanelMock).toHaveBeenCalledOnce();
-    expect(openLoraQuickPanelMock).toHaveBeenCalledWith({ node });
+    expect(openLoraQuickPanelMock).toHaveBeenCalledWith({ node, widget: node.widget });
   });
 
   it('keeps add available in the empty state and disables toggle all', async () => {
@@ -289,7 +289,7 @@ describe('addLorasWidget header and strength controls', () => {
     toggleAll.click();
     expect(node.widget.value).toEqual([]);
     node.container.querySelector('.lm-lora-add-button').click();
-    expect(openLoraQuickPanelMock).toHaveBeenCalledWith({ node });
+    expect(openLoraQuickPanelMock).toHaveBeenCalledWith({ node, widget: node.widget });
   });
 
   it('keeps model and CLIP strength controls in the same expanded card', async () => {

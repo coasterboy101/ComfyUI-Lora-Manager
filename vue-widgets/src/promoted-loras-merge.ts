@@ -1,5 +1,5 @@
 // @ts-ignore - shared vanilla helper (bundle external)
-import { mergeLoras } from '../../web/comfyui/utils.js'
+import { mergeLoras, findShownWidget } from '../../web/comfyui/utils.js'
 
 interface WidgetLike {
   name?: string
@@ -23,7 +23,7 @@ export function findVisibleLorasWidget(
   sourceNode: NodeLike | null | undefined
 ): WidgetLike | undefined {
   return (
-    node?.widgets?.find((widget) => widget.name === 'loras') ??
+    findShownWidget(node, sourceNode, 'loras') ??
     sourceNode?.lorasWidget ??
     sourceNode?.widgets?.find((widget) => widget.name === 'loras')
   )

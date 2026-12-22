@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { CONVERTED_TYPE, getNodeFromGraph, getWidgetSerializedValue } from "./utils.js";
+import { CONVERTED_TYPE, getNodeFromGraph, getWidgetSerializedValue, findShownWidget } from "./utils.js";
 import { addTagsWidget } from "./tags_widget.js";
 import { registerPromotedHost, schedulePromotedHostRefresh } from "./subgraph_host_promotion.js";
 import { getWheelSensitivity } from "./settings.js";
@@ -586,11 +586,11 @@ app.registerExtension({
       const allowStrengthAdjustment = Boolean(node.widgets[2]?.value);
       for (const hostWidget of [...promotedWidgets]) {
         const hostNode = hostWidget.node;
-        const hostGroupMode = hostNode?.widgets?.find(
-          (widget) => widget.name === "group_mode"
-        )?.value;
-        const hostAllowStrength = hostNode?.widgets?.find(
-          (widget) => widget.name === "allow_strength_adjustment"
+        const hostGroupMode = findShownWidget(hostNode, node, "group_mode")?.value;
+        const hostAllowStrength = findShownWidget(
+          hostNode,
+          node,
+          "allow_strength_adjustment"
         )?.value;
 
         this.updateTagsBasedOnMode(
@@ -620,7 +620,7 @@ app.registerExtension({
     // link-fed and stale at that point).
     const hostNode = tagWidget !== node.tagWidget ? tagWidget.node : null;
     const readOption = (name, index, fallback) => {
-      const promoted = hostNode?.widgets?.find((widget) => widget.name === name);
+      const promoted = findShownWidget(hostNode, node, name);
       if (promoted && promoted.value !== undefined) return promoted.value;
       return node.widgets[index]?.value ?? fallback;
     };

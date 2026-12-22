@@ -812,9 +812,9 @@ export class LoraInfoCard {
       const replace = el("button", "lm-info-card__secondary", t("infoCard.replace", "Replace…"));
       replace.type = "button";
       replace.addEventListener("click", () => {
-        const { node, loraName } = this;
+        const { node, widget, loraName } = this;
         this.close();
-        openLoraQuickPanel({ node, replaceName: loraName });
+        openLoraQuickPanel({ node, widget, replaceName: loraName });
       });
       footer.appendChild(replace);
     }

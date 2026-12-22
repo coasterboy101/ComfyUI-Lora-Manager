@@ -5,9 +5,11 @@ import { resolve } from 'path'
 export default defineConfig({
   plugins: [vue()],
   resolve: {
-    alias: {
-      '@': resolve(__dirname, './src')
-    }
+    alias: [
+      { find: /^@\//, replacement: resolve(__dirname, './src') + '/' },
+      // ComfyUI's own scripts only exist when served; point main.ts at the doubles
+      { find: /^(\.\.\/)+scripts\/(app|api)\.js$/, replacement: resolve(__dirname, '../scripts/$2.js') }
+    ]
   },
   test: {
     globals: true,

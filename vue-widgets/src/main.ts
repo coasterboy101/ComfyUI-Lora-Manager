@@ -49,6 +49,7 @@ export interface PromotedHostBridge {
 
 interface PromotedHostContextLike {
   subgraphNode: any
+  inputName: string
   value: { get: () => unknown; set: (next: unknown) => void }
   source?: { node?: any }
 }
@@ -63,7 +64,8 @@ function registerPromotedHostBuilder(
   build: (
     node: any,
     bridge: PromotedHostBridge,
-    sourceNode: any
+    sourceNode: any,
+    inputName: string
   ) => { widget: any }
 ) {
   const element = widget?.element
@@ -76,7 +78,10 @@ function registerPromotedHostBuilder(
     const hostWidget = build(
       context.subgraphNode,
       bridge,
-      context.source?.node ?? null
+      context.source?.node ?? null,
+      // Unique per host input ("text", "text_1"): the copy must be built under
+      // this name or the frontend cannot pair it with its row.
+      context.inputName
     ).widget
     if (hostWidget) {
       // Saved promoted values are applied by the frontend after the host was
@@ -97,7 +102,7 @@ import { app } from '../../../scripts/app.js'
 // @ts-ignore - ComfyUI external module
 import { api } from '../../../scripts/api.js'
 // @ts-ignore
-import { getPoolConfigFromConnectedNode, getActiveLorasFromNode, updateConnectedTriggerWords, updateDownstreamLoaders, syncTriggerWordsForChain, installTriggerWordConnectionSync } from '../../web/comfyui/utils.js'
+import { getPoolConfigFromConnectedNode, getConnectedPoolConfigNode, findShownWidget, getActiveLorasFromNode, updateConnectedTriggerWords, updateDownstreamLoaders, syncTriggerWordsForChain, installTriggerWordConnectionSync } from '../../web/comfyui/utils.js'
 // @ts-ignore
 import { stripAutocompleteMetadataFromPromptResult } from '../../web/comfyui/autocomplete.js'
 // @ts-ignore
@@ -196,8 +201,12 @@ export function createAutocompleteTextWidgetInstanceId() {
 
 function createLoraPoolWidget(
   node: any,
-  hostBridge: PromotedHostBridge | null = null
+  hostBridge: PromotedHostBridge | null = null,
+  widgetName = 'pool_config'
 ) {
+  // Several editors can sit on one subgraph node, each with its own Vue app.
+  const appKey = hostBridge ? `${node.id}:${widgetName}` : node.id
+
   const container = document.createElement('div')
   container.id = `lora-pool-widget-${node.id}`
   container.style.width = '100%'
@@ -223,7 +232,7 @@ function createLoraPoolWidget(
   }
 
   const widget = node.addDOMWidget(
-    'pool_config',
+    widgetName,
     'LORA_POOL_CONFIG',
     container,
     {
@@ -258,7 +267,7 @@ function createLoraPoolWidget(
   })
 
   vueApp.mount(container)
-  vueApps.set(node.id, vueApp)
+  vueApps.set(appKey, vueApp)
 
   widget.computeLayoutSize = () => {
     const minWidth = LORA_POOL_WIDGET_MIN_WIDTH
@@ -268,21 +277,37 @@ function createLoraPoolWidget(
   }
 
   widget.onRemove = () => {
-    const vueApp = vueApps.get(node.id)
+    const vueApp = vueApps.get(appKey)
     if (vueApp) {
       vueApp.unmount()
-      vueApps.delete(node.id)
+      vueApps.delete(appKey)
     }
   }
 
   return { widget }
 }
 
+// Pool config: a promoted pool_config widget on this node wins, then the
+// node's own pool link, then the interior node's link (host mode).
+function getEditorPoolConfig(node: any, sourceNode: any) {
+  const connected = getPoolConfigFromConnectedNode(node)
+  if (connected) return connected
+  const poolNode = sourceNode ? getConnectedPoolConfigNode(sourceNode) : null
+  const own = poolNode
+    ? findShownWidget(node, poolNode, 'pool_config')?.value
+    : node.widgets?.find((w: any) => w.name === 'pool_config')?.value
+  if (own) return own
+  return sourceNode ? getPoolConfigFromConnectedNode(sourceNode) : null
+}
+
 function createLoraRandomizerWidget(
   node: any,
   hostBridge: PromotedHostBridge | null = null,
-  sourceNode: any = null
+  sourceNode: any = null,
+  widgetName = 'randomizer_config'
 ) {
+  const appKey = hostBridge ? `${node.id}:${widgetName}` : node.id + 10000
+
   const container = document.createElement('div')
   container.id = `lora-randomizer-widget-${node.id}`
   container.style.width = '100%'
@@ -326,7 +351,7 @@ function createLoraRandomizerWidget(
   }
 
   const widget = node.addDOMWidget(
-    'randomizer_config',
+    widgetName,
     'RANDOMIZER_CONFIG',
     container,
     {
@@ -344,22 +369,17 @@ function createLoraRandomizerWidget(
     }
   )
 
-  // Pool config: a promoted pool_config widget on this node wins, then the
-  // node's own pool link, then the interior node's link (host mode).
-  node.getPoolConfig = () => {
-    const connected = getPoolConfigFromConnectedNode(node)
-    if (connected) return connected
-    const own = node.widgets?.find((w: any) => w.name === 'pool_config')?.value
-    if (own) return own
-    return sourceNode ? getPoolConfigFromConnectedNode(sourceNode) : null
-  }
+  // Kept on the widget as well: a subgraph node can hold several of these
+  // editors, and each has to read the pool wired to its own interior node.
+  widget.getPoolConfig = node.getPoolConfig = () =>
+    getEditorPoolConfig(node, sourceNode)
+
+  // The loras widget shown for this editor (the promoted one on a host)
+  widget.findLorasWidget = () => findVisibleLorasWidget(node, sourceNode)
 
   // Handle roll event from Vue component
   widget.onRoll = (randomLoras: any[]) => {
-    // Find the loras widget shown for this node (the promoted one on a host)
-    const lorasWidget =
-      node.widgets?.find((w: any) => w.name === 'loras') ??
-      sourceNode?.widgets?.find((w: any) => w.name === 'loras')
+    const lorasWidget = widget.findLorasWidget()
     if (lorasWidget) {
       lorasWidget.value = randomLoras
     }
@@ -379,7 +399,7 @@ function createLoraRandomizerWidget(
   })
 
   vueApp.mount(container)
-  vueApps.set(node.id + 10000, vueApp) // Offset to avoid collision with pool widget
+  vueApps.set(appKey, vueApp) // Offset to avoid collision with pool widget
 
   widget.computeLayoutSize = () => {
     const minWidth = LORA_RANDOMIZER_WIDGET_MIN_WIDTH
@@ -390,10 +410,10 @@ function createLoraRandomizerWidget(
   }
 
   widget.onRemove = () => {
-    const vueApp = vueApps.get(node.id + 10000)
+    const vueApp = vueApps.get(appKey)
     if (vueApp) {
       vueApp.unmount()
-      vueApps.delete(node.id + 10000)
+      vueApps.delete(appKey)
     }
   }
 
@@ -403,8 +423,11 @@ function createLoraRandomizerWidget(
 function createLoraCyclerWidget(
   node: any,
   hostBridge: PromotedHostBridge | null = null,
-  sourceNode: any = null
+  sourceNode: any = null,
+  widgetName = 'cycler_config'
 ) {
+  const appKey = hostBridge ? `${node.id}:${widgetName}` : node.id + 30000
+
   const container = document.createElement('div')
   container.id = `lora-cycler-widget-${node.id}`
   container.style.width = '100%'
@@ -452,7 +475,7 @@ function createLoraCyclerWidget(
   }
 
   const widget = node.addDOMWidget(
-    'cycler_config',
+    widgetName,
     'CYCLER_CONFIG',
     container,
     {
@@ -475,15 +498,10 @@ function createLoraCyclerWidget(
     }
   )
 
-  // Pool config: a promoted pool_config widget on this node wins, then the
-  // node's own pool link, then the interior node's link (host mode).
-  node.getPoolConfig = () => {
-    const connected = getPoolConfigFromConnectedNode(node)
-    if (connected) return connected
-    const own = node.widgets?.find((w: any) => w.name === 'pool_config')?.value
-    if (own) return own
-    return sourceNode ? getPoolConfigFromConnectedNode(sourceNode) : null
-  }
+  // Kept on the widget as well: a subgraph node can hold several of these
+  // editors, and each has to read the pool wired to its own interior node.
+  widget.getPoolConfig = node.getPoolConfig = () =>
+    getEditorPoolConfig(node, sourceNode)
 
   const vueApp = createApp(LoraCyclerWidget, {
     widget,
@@ -501,7 +519,7 @@ function createLoraCyclerWidget(
   })
 
   vueApp.mount(container)
-  vueApps.set(node.id + 30000, vueApp) // Offset to avoid collision with other widgets
+  vueApps.set(appKey, vueApp) // Offset to avoid collision with other widgets
 
   widget.computeLayoutSize = () => {
     const minWidth = LORA_CYCLER_WIDGET_MIN_WIDTH
@@ -512,10 +530,10 @@ function createLoraCyclerWidget(
   }
 
   widget.onRemove = () => {
-    const vueApp = vueApps.get(node.id + 30000)
+    const vueApp = vueApps.get(appKey)
     if (vueApp) {
       vueApp.unmount()
-      vueApps.delete(node.id + 30000)
+      vueApps.delete(appKey)
     }
   }
 
@@ -808,7 +826,7 @@ const initVueDomModeListener = () => {
                 rows.push('min-content')
               } else if (w.name === 'loras') {
                 rows.push('auto')
-              } else if (w.name === 'text' && w.type === 'AUTOCOMPLETE_TEXT_LORAS') {
+              } else if (w.type === 'AUTOCOMPLETE_TEXT_LORAS') {
                 rows.push(isVueDomMode ? 'min-content' : 'auto')
                 needsFix = true
               } else {
@@ -1130,8 +1148,10 @@ app.registerExtension({
       // @ts-ignore
       LORA_POOL_CONFIG(node) {
         const result = createLoraPoolWidget(node)
-        registerPromotedHostBuilder(result.widget, (hostNode, bridge) =>
-          createLoraPoolWidget(hostNode, bridge)
+        registerPromotedHostBuilder(
+          result.widget,
+          (hostNode, bridge, _sourceNode, inputName) =>
+            createLoraPoolWidget(hostNode, bridge, inputName)
         )
         return result
       },
@@ -1140,8 +1160,8 @@ app.registerExtension({
         const result = createLoraRandomizerWidget(node)
         registerPromotedHostBuilder(
           result.widget,
-          (hostNode, bridge, sourceNode) =>
-            createLoraRandomizerWidget(hostNode, bridge, sourceNode)
+          (hostNode, bridge, sourceNode, inputName) =>
+            createLoraRandomizerWidget(hostNode, bridge, sourceNode, inputName)
         )
         return result
       },
@@ -1150,8 +1170,8 @@ app.registerExtension({
         const result = createLoraCyclerWidget(node)
         registerPromotedHostBuilder(
           result.widget,
-          (hostNode, bridge, sourceNode) =>
-            createLoraCyclerWidget(hostNode, bridge, sourceNode)
+          (hostNode, bridge, sourceNode, inputName) =>
+            createLoraCyclerWidget(hostNode, bridge, sourceNode, inputName)
         )
         return result
       },
@@ -1160,8 +1180,10 @@ app.registerExtension({
       AUTOCOMPLETE_TEXT_LORAS(node) {
         const options = widgetInputOptions.get(`${node.comfyClass}:text`) || {}
         const result = createAutocompleteTextWidgetFactory(node, 'text', 'loras', options)
-        registerPromotedHostBuilder(result.widget, (hostNode, bridge, sourceNode) =>
-          createAutocompleteTextWidgetFactory(hostNode, 'text', 'loras', options, bridge, sourceNode)
+        registerPromotedHostBuilder(
+          result.widget,
+          (hostNode, bridge, sourceNode, inputName) =>
+            createAutocompleteTextWidgetFactory(hostNode, inputName, 'loras', options, bridge, sourceNode)
         )
         return result
       },
@@ -1170,8 +1192,10 @@ app.registerExtension({
       AUTOCOMPLETE_TEXT_PROMPT(node) {
         const options = widgetInputOptions.get(`${node.comfyClass}:text`) || {}
         const result = createAutocompleteTextWidgetFactory(node, 'text', 'prompt', options)
-        registerPromotedHostBuilder(result.widget, (hostNode, bridge, sourceNode) =>
-          createAutocompleteTextWidgetFactory(hostNode, 'text', 'prompt', options, bridge, sourceNode)
+        registerPromotedHostBuilder(
+          result.widget,
+          (hostNode, bridge, sourceNode, inputName) =>
+            createAutocompleteTextWidgetFactory(hostNode, inputName, 'prompt', options, bridge, sourceNode)
         )
         return result
       },

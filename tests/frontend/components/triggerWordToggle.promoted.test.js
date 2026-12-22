@@ -42,6 +42,7 @@ vi.mock(API_MODULE, () => ({
 
 vi.mock(UTILS_MODULE, () => ({
   CONVERTED_TYPE: "converted-widget",
+  findShownWidget: (node, _sourceNode, name) => node?.widgets?.find((widget) => widget.name === name),
   getNodeFromGraph: (...args) => getNodeFromGraphMock(...args),
   getWidgetSerializedValue: () => undefined,
 }));

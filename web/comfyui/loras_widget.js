@@ -17,7 +17,7 @@ import {
 } from "./loras_widget_utils.js";
 import { findLoraIndex } from "./lora_selection.js";
 import { initDrag, createContextMenu, initHeaderDrag, initReorderDrag, handleKeyboardNavigation } from "./loras_widget_events.js";
-import { forwardMiddleMouseToCanvas, forwardWheelToCanvas, enableListWheelScroll, updateDownstreamLoaders, updateConnectedTriggerWords, getConnectedInputLoraChainNodes, collectActiveLorasFromChain } from "./utils.js";
+import { forwardMiddleMouseToCanvas, forwardWheelToCanvas, enableListWheelScroll, updateDownstreamLoaders, updateConnectedTriggerWords, getConnectedInputLoraChainNodes, collectActiveLorasFromChain, findShownWidget } from "./utils.js";
 import { applySelectionHighlight } from "./trigger_word_highlight.js";
 import { updateConnectedLoraInfoNodes } from "./lora_info.js";
 import { PreviewTooltip } from "./preview_tooltip.js";
@@ -540,7 +540,7 @@ export function addLorasWidget(node, name, opts, callback, hostBridge = null) {
         onSweep: sweepOffRows,
         onAdd: () => {
           previewTooltip.hide();
-          openLoraQuickPanel({ node });
+          openLoraQuickPanel({ node, widget });
         },
       });
     };
@@ -556,7 +556,7 @@ export function addLorasWidget(node, name, opts, callback, hostBridge = null) {
 
     headerActions.appendChild(createAddLoraButton(() => {
       previewTooltip.hide();
-      openLoraQuickPanel({ node });
+      openLoraQuickPanel({ node, widget });
     }));
 
     const menuButton = createWidgetMenuButton(() => openWidgetMenu({ anchor: menuButton }));
@@ -1290,6 +1290,9 @@ export function addLorasWidget(node, name, opts, callback, hostBridge = null) {
     hideInPanel: true
   });
 
+  // Lets the quick picker tell apart the several lists a subgraph node can hold.
+  widget.__lmLorasList = true;
+
   // Capability gates (curve, block weights) read the node class; a promoted
   // copy gets the node it was promoted from so its first render already shows
   // the right controls.
@@ -1535,7 +1538,7 @@ app.registerExtension({
 
           const syncTextFromList = debounce((value) => {
             const textWidget =
-              hostNode.widgets?.find((w) => w.name === "text") ??
+              findShownWidget(hostNode, sourceNode, "text") ??
               sourceNode?.widgets?.find((w) => w.name === "text");
             if (!textWidget) return;
 
